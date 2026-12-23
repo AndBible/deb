@@ -202,6 +202,14 @@ class SiteTest(unittest.TestCase):
     def test_secret_material_in_public_key_file_is_refused(self):
         self.assert_refused('private-export-site', 'public key', PUBLIC_KEY_FILE=str(self.private))
 
+    def test_committed_public_key_is_the_documented_one(self):
+        rows = [line.split(':') for line in run(
+            'gpg', '--homedir', self.empty_home, '--batch', '--with-colons', '--show-keys',
+            ROOT / 'keys/andbible-apt.asc').splitlines()]
+        self.assertEqual([row[0] for row in rows if row[0] != 'uid'], ['pub', 'fpr'])
+        documented = re.search(r'fingerprint is `([0-9A-F ]+)`', (ROOT / 'keys/README.md').read_text())
+        self.assertEqual(documented[1].replace(' ', ''), rows[1][9])
+
     def test_oversized_site_is_refused(self):
         self.assert_refused('oversize-site', 'exceeds', SITE_MAX_MB='0')
 
