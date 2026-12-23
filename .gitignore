@@ -1,0 +1,11 @@
+# Local environment data, never committed.
+.env
+# Downloaded packages and the assembled site.
+/debs/
+/_site/
+*.deb
+# Signing material must never end up in the repository.
+*.key
+*secret*.asc
+/gnupg/
+__pycache__/
