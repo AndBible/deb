@@ -27,7 +27,7 @@ The release script in [AndBible/and-bible](https://github.com/AndBible/and-bible
 
 The job checks each package against the GitHub asset digest and against its own name, architecture and version. It writes and signs the apt metadata, then installs, upgrades, starts and removes AndBible in clean Ubuntu 24.04, Ubuntu 26.04 and Debian 13 containers before deploying to Pages. The packages themselves are the release assets, unchanged.
 
-The site holds the selected release and the one before it, so that a computer with an old package list can still download. An older release without a valid package is skipped. The site must fit under 900 MB. `Release` has no `Valid-Until`, because releases are irregular and an expired date would break `apt update` for every user.
+The site holds the selected release and the one before it, so that a computer with an old package list can still download. An older release without a package or a digest on GitHub is skipped; an older package that fails the checks above stops the job, and `force=true` publishes without it. The site must fit under 900 MB. `Release` has no `Valid-Until`, because releases are irregular and an expired date would break `apt update` for every user.
 
 The `signing` environment must allow deployments only from `main`. Configure its secret as described in [the signing instructions](keys/README.md). Set the Pages source to GitHub Actions and the custom domain to `deb.andbible.org`. For the first publish use `force=true`, which skips the live version check before the domain and certificate are ready. Verify a live install before enabling the release-script switch.
 
@@ -54,7 +54,19 @@ Cancel any queued or running publishes so they do not republish the release bein
 gh workflow run publish.yml -R AndBible/deb -f tag=production-1295 -f force=true
 ```
 
-With `force` the site holds only the chosen release, so the bad one is no longer offered. Manually dispatch `publish.yml` for the fixed production tag. Once it is live on Pages, resume normal pushes to `main` and turn both automatic dispatches back on:
+With `force` the site holds only the chosen release, so the bad one is no longer offered. Dispatch the fixed production tag by hand, also with `force=true`: otherwise the bad release would be published next to it as the previous version, and the upgrade test would start from it.
+
+```sh
+gh workflow run publish.yml -R AndBible/deb -f tag=production-1297 -f force=true
+```
+
+A later run without `force` would still pick the bad release as the previous version until another release is out. To prevent that, delete its package from the GitHub release; a release without a package is skipped:
+
+```sh
+gh release delete-asset production-1296 andbible-desktop-production-1296-amd64.deb -R AndBible/and-bible
+```
+
+Once the fixed release is live on Pages, resume normal pushes to `main` and turn both automatic dispatches back on:
 
 ```sh
 gh workflow enable check.yml -R AndBible/deb
