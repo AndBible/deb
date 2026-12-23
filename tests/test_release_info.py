@@ -45,6 +45,7 @@ class ReleaseTest(unittest.TestCase):
         empty = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'withdrawn.txt'
         empty.touch()
         self.enterContext(patch.object(info, 'WITHDRAWN', empty))
+        self.withdrawn = empty
 
     def test_previous_is_highest_complete_build_below_selected(self):
         releases = [release(n) for n in (1290, 1295, 1296)]
@@ -122,6 +123,14 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual([p['build'] for p in json.loads(fields['packages'])], [1295, 1294])
         self.assertEqual(self.run_main(['check'], 1296, [1296]), {'outdated': 'true', 'tag': 'production-1295'})
         self.assertEqual(self.run_main(['select', '--tag=production-1295'], 1296, [1296])['tag'], 'production-1295')
+
+    def test_the_withdrawn_file_is_what_main_reads(self):
+        self.withdrawn.write_text('1296\n')
+        with (patch.object(info, 'fetch_releases', return_value=[release(1296), release(1295)]),
+              patch.object(info, 'live_build', return_value=1296),
+              patch.dict('os.environ', {'GITHUB_OUTPUT': ''}), redirect_stdout(io.StringIO()) as out):
+            info.main(['select', '--site', 'https://example.org'])
+        self.assertIn('tag=production-1295\n', out.getvalue())
 
     def test_other_withdrawn_builds_do_not_allow_a_downgrade(self):
         with self.assertRaisesRegex(info.ReleaseError, 'downgrade'):

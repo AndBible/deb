@@ -199,6 +199,15 @@ class SiteTest(unittest.TestCase):
         evil = b'Package: evil\n'
         edit(tampered / 'dists/stable/InRelease', digest.encode(), hashlib.sha256(evil).hexdigest().encode())
         (tampered / Path(by_hash).parent / hashlib.sha256(evil).hexdigest()).write_bytes(evil)
+        # gpgv accepts a file with unsigned text in front of the signed block.
+        prefixed = self.live_copy('prefixed')
+        evil_digest = hashlib.sha256(evil).hexdigest()
+        inrelease = prefixed / 'dists/stable/InRelease'
+        inrelease.write_text(f'SHA256:\n {evil_digest} {len(evil)} {INDEX}/Packages\n\n' + inrelease.read_text())
+        (prefixed / Path(by_hash).parent / evil_digest).write_bytes(evil)
+        site, _, result = self.keep(prefixed, 'prefixed')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(evil_digest, {Path(path).name for path in self.tree(site)})
         foreign = self.live_copy('foreign')
         (foreign / 'dists/stable/InRelease').unlink()
         run('gpg', '--homedir', self.wrong_home, '--batch', '--output', foreign / 'dists/stable/InRelease',
