@@ -1,0 +1,2 @@
+# Withdrawn production builds, one versionCode per line. They are never published, not even with force=true.
+# A push of this file publishes the highest build that is left. See "Roll back" in README.md.

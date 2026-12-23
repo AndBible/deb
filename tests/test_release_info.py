@@ -1,8 +1,10 @@
 import io
 import json
 import ssl
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
@@ -34,7 +36,16 @@ def builds(releases, tag=None, with_previous=True):
     return [r.build for r in info.select_releases(releases, tag, with_previous)]
 
 
+COMMITTED_WITHDRAWN = info.WITHDRAWN
+
+
 class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        # The publish job runs these tests first: withdrawing a build that they use must not stop the rollback.
+        empty = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'withdrawn.txt'
+        empty.touch()
+        self.enterContext(patch.object(info, 'WITHDRAWN', empty))
+
     def test_previous_is_highest_complete_build_below_selected(self):
         releases = [release(n) for n in (1290, 1295, 1296)]
         self.assertEqual(builds(releases, 'production-1296'), [1296, 1295])
@@ -70,6 +81,57 @@ class ReleaseTest(unittest.TestCase):
                 packages = json.loads(fields['packages'])
                 self.assertEqual([p['build'] for p in packages], expected)
                 self.assertEqual(set(packages[0]), {'tag', 'build', 'url', 'sha256'})
+
+    def test_withdrawn_builds_are_skipped(self):
+        releases = [release(n) for n in (1296, 1295, 1294)]
+        for withdrawn, expected in (({1296}, [1295, 1294]), ({1295}, [1296, 1294]), ({1296, 1295}, [1294])):
+            with self.subTest(withdrawn=withdrawn):
+                self.assertEqual([r.build for r in info.select_releases(releases, None, True, withdrawn)], expected)
+
+    def test_explicit_withdrawn_tag_is_an_error(self):
+        with self.assertRaisesRegex(info.ReleaseError, r'production-1296 is withdrawn.*withdrawn\.txt'):
+            info.select_releases([release(1296), release(1295)], 'production-1296', False, {1296})
+
+    def test_withdrawn_list_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'withdrawn.txt'
+            path.write_text('# comment\n\n1296\n  1290  # crashes at start\n')
+            self.assertEqual(info.read_withdrawn(path), {1296, 1290})
+            for text in ('production-1296\n', '1296 1295\n', '-1\n', '12x\n'):
+                path.write_text(text)
+                with self.subTest(text=text), self.assertRaisesRegex(info.ReleaseError, 'line 1'):
+                    info.read_withdrawn(path)
+            path.unlink()
+            with self.assertRaisesRegex(info.ReleaseError, 'withdrawn'):
+                info.read_withdrawn(path)
+
+    def test_committed_withdrawn_list_is_valid(self):
+        self.assertEqual(COMMITTED_WITHDRAWN, Path(__file__).resolve().parents[1] / 'withdrawn.txt')
+        info.read_withdrawn(COMMITTED_WITHDRAWN)
+
+    def run_main(self, args, live, withdrawn, builds=(1296, 1295, 1294)):
+        with (patch.object(info, 'fetch_releases', return_value=[release(n) for n in builds]),
+              patch.object(info, 'live_build', return_value=live),
+              patch.object(info, 'read_withdrawn', return_value=set(withdrawn)),
+              patch.dict('os.environ', {'GITHUB_OUTPUT': ''}), redirect_stdout(io.StringIO()) as out):
+            info.main([*args, '--site', 'https://example.org'])
+        return dict(line.split('=', 1) for line in out.getvalue().splitlines())
+
+    def test_withdrawing_the_live_build_rolls_back_without_force(self):
+        fields = self.run_main(['select'], live=1296, withdrawn=[1296])
+        self.assertEqual([p['build'] for p in json.loads(fields['packages'])], [1295, 1294])
+        self.assertEqual(self.run_main(['check'], 1296, [1296]), {'outdated': 'true', 'tag': 'production-1295'})
+        self.assertEqual(self.run_main(['select', '--tag=production-1295'], 1296, [1296])['tag'], 'production-1295')
+
+    def test_other_withdrawn_builds_do_not_allow_a_downgrade(self):
+        with self.assertRaisesRegex(info.ReleaseError, 'downgrade'):
+            self.run_main(['select', '--tag=production-1294'], live=1296, withdrawn=[1295])
+        self.assertEqual(self.run_main(['check'], 1296, [1295])['outdated'], 'false')
+
+    def test_force_does_not_publish_a_withdrawn_build(self):
+        self.assertEqual(self.run_main(['select', '--force'], None, [1296])['tag'], 'production-1295')
+        with self.assertRaisesRegex(info.ReleaseError, 'withdrawn'):
+            self.run_main(['select', '--force', '--tag=production-1296'], None, [1296])
 
     def test_every_page_of_releases_is_read(self):
         pages = [[release(n) for n in range(1300, 1200, -1)], [release(1200)]]

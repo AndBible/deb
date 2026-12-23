@@ -9,13 +9,16 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 
 REPOSITORY = 'AndBible/and-bible'
 API = f'https://api.github.com/repos/{REPOSITORY}/releases'
 TAG = re.compile(r'production-([0-9]{1,10})')
 DIGEST = re.compile(r'sha256:([a-fA-F0-9]{64})')
 TIMEOUT = 20
+WITHDRAWN = Path(__file__).resolve().parents[1] / 'withdrawn.txt'
 
 
 class ReleaseError(Exception):
@@ -40,19 +43,39 @@ def to_release(build: int, name: str, asset: dict) -> Release:
     return Release(name, build, expected, digest[1].lower())
 
 
-def select_releases(releases: list[dict], tag: str | None, with_previous: bool) -> list[Release]:
+def read_withdrawn(path: Path) -> set[int]:
+    """Read the builds that must not be published: one versionCode per line, `#` starts a comment."""
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ReleaseError(f'Could not read the withdrawn builds: {exc}') from exc
+    builds = set()
+    for number, line in enumerate(lines, 1):
+        entry = line.split('#', 1)[0].strip()
+        if not entry:
+            continue
+        if not re.fullmatch(r'[0-9]{1,10}', entry):
+            raise ReleaseError(f'{path.name} line {number}: expected one versionCode, not {entry!r}')
+        builds.add(int(entry))
+    return builds
+
+
+def select_releases(releases: list[dict], tag: str | None, with_previous: bool,
+                    withdrawn: Collection[int] = ()) -> list[Release]:
     """Return the selected release (highest build unless a tag is given), then at most one previous release.
 
     A flaw in the selected release is an error. A flawed older release is only skipped, so that it cannot stop
-    the new one from being published.
+    the new one from being published. Withdrawn builds are never returned.
     """
     if tag is not None and not TAG.fullmatch(tag):
         raise ReleaseError('Expected a production-<versionCode> tag')
+    if tag is not None and int(TAG.fullmatch(tag)[1]) in withdrawn:
+        raise ReleaseError(f'{tag} is withdrawn; remove it from withdrawn.txt to publish it')
     candidates = []
     for release in releases:
         name = release.get('tag_name', '')
         match = TAG.fullmatch(name)
-        if not match or release.get('draft') or release.get('prerelease'):
+        if not match or release.get('draft') or release.get('prerelease') or int(match[1]) in withdrawn:
             continue
         filename = f'andbible-desktop-{name}-amd64.deb'
         asset = next((a for a in release['assets']
@@ -135,14 +158,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     tag = getattr(args, 'tag', None)
     only_selected = args.command == 'check' or args.force
-    selected = select_releases(fetch_releases(), tag, with_previous=not only_selected)
+    withdrawn = read_withdrawn(WITHDRAWN)
+    selected = select_releases(fetch_releases(), tag, not only_selected, withdrawn)
     build = selected[0]
     if args.command == 'select':
-        check_not_downgrade(build.build, None if args.force else live_build(args.site), args.force)
+        live = None if args.force else live_build(args.site)
+        # Leaving a withdrawn build is a rollback that was asked for.
+        check_not_downgrade(build.build, None if live in withdrawn else live, args.force)
         fields = {'tag': build.tag, 'build': build.build, 'packages': json.dumps([vars(r) for r in selected])}
     else:
         live = live_build(args.site)
-        fields = {'outdated': str(live is not None and live < build.build).lower(), 'tag': build.tag}
+        fields = {'outdated': str(live is not None and (live < build.build or live in withdrawn)).lower(), 'tag': build.tag}
     output = ''.join(f'{key}={value}\n' for key, value in fields.items())
     if path := os.environ.get('GITHUB_OUTPUT'):
         with open(path, 'a', encoding='utf-8') as file:
