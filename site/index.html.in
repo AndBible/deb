@@ -28,8 +28,8 @@
   pre.copyable { position:relative; padding-right:2.9rem; }
   /* Centred on the first line of the box, so a single-line box keeps its height. */
   .copy { position:absolute; top:calc(.75rem + .8em - 1rem); right:.4rem; display:flex; align-items:center; justify-content:center; width:2rem; height:2rem; padding:0; font:inherit; color:var(--muted); background:none; border:0; border-radius:.3rem; cursor:pointer; user-select:none; }
-  .copy:hover, .copy:focus-visible { color:var(--accent); background:var(--wash); }
-  .copy:focus-visible { outline:2px solid var(--accent); outline-offset:0; }
+  @media (hover:hover) { .copy:hover { color:var(--accent); background:var(--wash); } }
+  .copy:focus-visible { color:var(--accent); background:var(--wash); outline:2px solid var(--accent); outline-offset:0; }
   .status { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 </style>
 <main>

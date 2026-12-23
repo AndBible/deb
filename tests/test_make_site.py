@@ -331,6 +331,11 @@ class SiteTest(unittest.TestCase):
             self.assertIn(text, page.script)
         # The button shows an icon only: a text label would end up in the box beside the commands.
         self.assertNotIn('button.textContent', page.script)
+        # The box holds the button and reserves room for it, so it never covers a command.
+        text = (self.site / 'index.html').read_text()
+        self.assertIn('pre.copyable { position:relative; padding-right:2.9rem; }', text)
+        # A touch screen keeps :hover after a tap, which would leave the wash on the button.
+        self.assertIn('@media (hover:hover) { .copy:hover {', text)
 
     def apt(self, site, name):
         """Run apt-get update and apt-cache policy against [site]; return the update's result and the policy."""
