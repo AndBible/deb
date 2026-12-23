@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Install and update AndBible with apt on Ubuntu and Debian.">
+<link rel="icon" type="image/png" href="icon.png">
 <title>AndBible for Ubuntu and Debian</title>
 <style>
   :root { color-scheme: light; --paper:#f6f1e7; --card:#fffcf6; --ink:#17342e; --muted:#465c50; --rule:#c9d2bc; --accent:#176044; --button:#fffaf0; --wash:#dce7cf; }

@@ -320,7 +320,9 @@ class SiteTest(unittest.TestCase):
         tags = [tag for tag, _ in page.tags]
         # Without JavaScript there must be no button, so the markup has none.
         self.assertNotIn('button', tags)
-        self.assertNotIn('link', tags)
+        # The favicon is the only linked file, and it is the site's own (its presence is tested with the layout).
+        self.assertEqual([attrs for tag, attrs in page.tags if tag == 'link'],
+                         [{'rel': 'icon', 'type': 'image/png', 'href': 'icon.png'}])
         self.assertEqual([attrs for tag, attrs in page.tags if tag == 'script'], [{}])
         for text in ('if (!navigator.clipboard', "createElement('button')", "button.type = 'button'",
                      "'aria-label'", "'aria-live', 'polite'", 'writeText(code.textContent.trim())',
