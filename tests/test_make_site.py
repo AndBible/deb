@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from functools import partial
+from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -24,6 +25,32 @@ def run(*args, **kwargs):
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+
+class Page(HTMLParser):
+    """The tags of a page, the text of its inline scripts, and the label and text of its snippets."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.tags, self.snippets, self.script, self.inside = [], [], '', None
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+        if tag == 'pre':
+            self.snippets.append([dict(attrs).get('data-label'), ''])
+        if tag in ('pre', 'script'):
+            self.inside = tag
+
+    def handle_endtag(self, tag):
+        if tag == self.inside:
+            self.inside = None
+
+    def handle_data(self, data):
+        if self.inside == 'pre':
+            self.snippets[-1][1] += data
+        elif self.inside == 'script':
+            self.script += data
 
 
 class SiteTest(unittest.TestCase):
@@ -277,6 +304,28 @@ class SiteTest(unittest.TestCase):
                      'sudo apt update &amp;&amp; sudo apt install andbible', 'sudo apt remove andbible',
                      'Ubuntu 24.04', 'Ubuntu 26.04', 'Debian 13', '6.0.1296'):
             self.assertIn(text, page)
+
+    def test_snippets_are_labelled_and_hold_exactly_the_commands(self):
+        add = 'sudo curl -fsSL -o /etc/apt'
+        self.assertEqual(Page((self.site / 'index.html').read_text()).snippets, [
+            ['install commands', f'{add}/keyrings/andbible.asc {URL}/andbible.asc\n'
+                                 f'{add}/sources.list.d/andbible.sources {URL}/andbible.sources\n'
+                                 'sudo apt update && sudo apt install andbible'],
+            ['update commands', 'sudo apt update && sudo apt upgrade'],
+            ['removal commands', 'sudo apt remove andbible\n'
+                                 'sudo rm /etc/apt/sources.list.d/andbible.sources /etc/apt/keyrings/andbible.asc']])
+
+    def test_copy_buttons_come_from_an_inline_script_alone(self):
+        page = Page((self.site / 'index.html').read_text())
+        tags = [tag for tag, _ in page.tags]
+        # Without JavaScript there must be no button, so the markup has none.
+        self.assertNotIn('button', tags)
+        self.assertNotIn('link', tags)
+        self.assertEqual([attrs for tag, attrs in page.tags if tag == 'script'], [{}])
+        for text in ('if (!navigator.clipboard', "createElement('button')", "button.type = 'button'",
+                     "'aria-label'", "'aria-live', 'polite'", 'writeText(code.textContent.trim())',
+                     'selectNodeContents(code)'):
+            self.assertIn(text, page.script)
 
     def apt(self, site, name):
         """Run apt-get update and apt-cache policy against [site]; return the update's result and the policy."""

@@ -24,6 +24,11 @@
   pre { background:var(--card); padding:.75rem 1rem; border-inline-start:.2rem solid var(--accent); white-space:pre-wrap; overflow-wrap:anywhere; }
   code { overflow-wrap:anywhere; }
   footer { margin-top:2.5rem; border-top:1px solid var(--rule); padding-top:1rem; color:var(--muted); }
+  pre.copyable { margin-bottom:.35rem; }
+  .copy { display:block; min-width:5.5rem; margin:0 0 1rem auto; padding:.3rem .8rem; font:bold .85rem/1.6 sans-serif; color:var(--accent); background:var(--card); border:1px solid var(--rule); border-radius:.3rem; cursor:pointer; }
+  .copy:hover { background:var(--wash); }
+  .copy:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .status { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 </style>
 <main>
   <header>
@@ -35,7 +40,7 @@
   <section aria-labelledby="install">
     <h2 id="install">Install</h2>
     <p>Run these commands in a terminal. The first two add the repository and its signing key, and are needed only once.</p>
-    <pre><code>sudo curl -fsSL -o /etc/apt/keyrings/andbible.asc @APT_REPO_URL@/andbible.asc
+    <pre data-label="install commands"><code>sudo curl -fsSL -o /etc/apt/keyrings/andbible.asc @APT_REPO_URL@/andbible.asc
 sudo curl -fsSL -o /etc/apt/sources.list.d/andbible.sources @APT_REPO_URL@/andbible.sources
 sudo apt update &amp;&amp; sudo apt install andbible</code></pre>
     <p>If <code>curl</code> is missing, install it first with <code>sudo apt install curl</code>. If you already installed the AndBible <code>.deb</code> by hand, the same commands upgrade it and your data stays.</p>
@@ -48,9 +53,9 @@ sudo apt update &amp;&amp; sudo apt install andbible</code></pre>
   <section aria-labelledby="manage">
     <h2 id="manage">Update or remove</h2>
     <p>AndBible is updated with the rest of your system:</p>
-    <pre><code>sudo apt update &amp;&amp; sudo apt upgrade</code></pre>
+    <pre data-label="update commands"><code>sudo apt update &amp;&amp; sudo apt upgrade</code></pre>
     <p>To remove the app and then the repository:</p>
-    <pre><code>sudo apt remove andbible
+    <pre data-label="removal commands"><code>sudo apt remove andbible
 sudo rm /etc/apt/sources.list.d/andbible.sources /etc/apt/keyrings/andbible.asc</code></pre>
   </section>
   <section aria-labelledby="signature">
@@ -61,4 +66,42 @@ sudo rm /etc/apt/sources.list.d/andbible.sources /etc/apt/keyrings/andbible.asc<
     <p><a href="https://andbible.org">AndBible website</a> &middot; <a href="https://github.com/AndBible/and-bible/issues">Report an issue</a> &middot; <a href="https://github.com/AndBible/deb">Packaging source</a></p>
   </footer>
 </main>
+<script>
+(() => {
+  if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+  const status = document.createElement('p');
+  status.className = 'status';
+  status.setAttribute('aria-live', 'polite');
+  document.body.append(status);
+  for (const pre of document.querySelectorAll('pre')) {
+    const code = pre.querySelector('code');
+    const button = document.createElement('button');
+    let timer;
+    button.type = 'button';
+    button.className = 'copy';
+    button.textContent = 'Copy';
+    button.setAttribute('aria-label', 'Copy ' + pre.dataset.label);
+    button.addEventListener('click', () => {
+      status.textContent = '';
+      // No trailing newline: pasting one would run the last command at once.
+      navigator.clipboard.writeText(code.textContent.trim()).then(() => {
+        button.textContent = status.textContent = 'Copied';
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          button.textContent = 'Copy';
+          status.textContent = '';
+        }, 2000);
+      }, () => {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        status.textContent = 'Copying failed. The text is selected.';
+      });
+    });
+    pre.classList.add('copyable');
+    pre.after(button);
+  }
+})();
+</script>
 </html>
