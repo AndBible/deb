@@ -1,0 +1,109 @@
+# Modified by the AndBible project (Apache-2.0); credits in https://github.com/AndBible/deb#credits-and-licence
+name: Publish apt repository
+run-name: Publish ${{ inputs.tag || 'latest' }}
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - LICENSE
+      - 'tests/**'
+      - .github/workflows/check.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Production tag (blank selects the highest complete version)
+        type: string
+        required: false
+      force:
+        description: Skip the live version check (first publish or rollback)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: signing
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Select the release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          args=()
+          if [[ -n "$TAG" ]]; then args+=(--tag="$TAG"); fi
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          python3 scripts/release_info.py select --site https://deb.andbible.org "${args[@]}"
+      - name: Fetch and verify the packages
+        id: fetch
+        env:
+          PACKAGES: ${{ steps.release.outputs.packages }}
+        run: |
+          scripts/fetch-debs.sh "$PACKAGES" debs
+          printf 'version=%s\n' "$(<debs/version)" >> "$GITHUB_OUTPUT"
+      - name: Sign and assemble the site
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          : "${APT_GPG_PRIVATE_KEY:?The signing environment secret is missing}"
+          GNUPGHOME=$(mktemp -d "$RUNNER_TEMP/apt-gpg.XXXXXXXX")
+          export GNUPGHOME
+          trap 'gpgconf --kill all || true; rm -rf -- "$GNUPGHOME"' EXIT
+          secret=$APT_GPG_PRIVATE_KEY
+          unset APT_GPG_PRIVATE_KEY
+          printf '%s' "$secret" | gpg --batch --quiet --import
+          unset secret
+          scripts/make-site.sh debs _site "$TAG"
+      - name: Install, upgrade and start on Ubuntu 24.04
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: scripts/smoke-test.sh _site "$VERSION" ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+      - name: Install, upgrade and start on Ubuntu 26.04
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: scripts/smoke-test.sh _site "$VERSION" ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      - name: Install, upgrade and start on Debian 13
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: scripts/smoke-test.sh _site "$VERSION" debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
