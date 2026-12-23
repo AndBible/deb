@@ -92,6 +92,8 @@ sudo rm /etc/apt/sources.list.d/andbible.sources /etc/apt/keyrings/andbible.asc<
           status.textContent = '';
         }, 2000);
       }, () => {
+        clearTimeout(timer);
+        button.textContent = 'Copy';
         const range = document.createRange();
         range.selectNodeContents(code);
         getSelection().removeAllRanges();

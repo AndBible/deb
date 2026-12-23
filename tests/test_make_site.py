@@ -324,7 +324,7 @@ class SiteTest(unittest.TestCase):
         self.assertEqual([attrs for tag, attrs in page.tags if tag == 'script'], [{}])
         for text in ('if (!navigator.clipboard', "createElement('button')", "button.type = 'button'",
                      "'aria-label'", "'aria-live', 'polite'", 'writeText(code.textContent.trim())',
-                     'selectNodeContents(code)'):
+                     'selectNodeContents(code)', 'addRange(range)', 'pre.after(button)', "'Copied'", 'setTimeout('):
             self.assertIn(text, page.script)
 
     def apt(self, site, name):
