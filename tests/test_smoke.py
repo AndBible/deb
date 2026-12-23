@@ -1,4 +1,6 @@
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,7 +19,7 @@ case "$name" in
     apt-get)
         [[ " $* " != *" $FAIL_ON "* ]] || exit 100
         case " $* " in
-            *' install '*.deb' '*) echo 6.0.1295 > "$installed" ;;
+            *' install '*.deb' '*) echo "$INSTALLS_LOCAL" > "$installed" ;;
             *' install '*' andbible '*) echo "$INSTALLS" > "$installed" ;;
             *' remove '*) rm "$installed" ;;
         esac ;;
@@ -27,6 +29,7 @@ case "$name" in
         while [[ $1 != --output && $1 != -o ]]; do shift; done
         mkdir -p "$(dirname "$2")"
         printf 'Types: deb\nURIs: https://deb.andbible.org\nSigned-By: /etc/apt/keyrings/andbible.asc\n' > "$2" ;;
+    timeout) exec "$REAL_TIMEOUT" "$@" ;;
     runuser)
         while [[ $1 != -- ]]; do shift; done
         shift
@@ -40,7 +43,7 @@ echo start >> "$STATE/starts"
 [[ -z ${DISPLAY:-} ]] || exit 3
 step=$(cut -d' ' -f"$(wc -l < "$STATE/starts")" <<< "$STARTS")
 case "$step" in
-    SEGV|ABRT) kill -"$step" $$ ;;
+    SEGV|ABRT|KILL) kill -"$step" $$ ;;
     silent) echo 'no version here'; exit 1 ;;
     *) echo "I/Startup: Version: $LOGS"; exit "$step" ;;
 esac
@@ -48,11 +51,12 @@ esac
 
 
 class SmokeInContainerTest(unittest.TestCase):
-    def smoke(self, starts='1', installs=VERSION, logs=VERSION, versions=f'{VERSION} 6.0.1295', fail_on='none'):
+    def smoke(self, starts='1', installs=VERSION, logs=VERSION, versions=f'{VERSION} 6.0.1295', fail_on='none',
+              installs_local='6.0.1295'):
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         commands = temp / 'bin'
         commands.mkdir()
-        for name in ('apt-get', 'apt-cache', 'dpkg-query', 'curl', 'runuser', 'useradd', 'userdel', 'chown'):
+        for name in ('apt-get', 'apt-cache', 'dpkg-query', 'curl', 'timeout', 'runuser', 'useradd', 'userdel', 'chown'):
             (commands / name).write_text(FAKE)
             (commands / name).chmod(0o755)
         self.root = temp / 'root'
@@ -65,7 +69,8 @@ class SmokeInContainerTest(unittest.TestCase):
         (self.state / 'starts').touch()
         env = dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}', SMOKE_ROOT=str(self.root),
                    SITE_URL='http://172.17.0.1:8765', STATE=str(self.state), STARTS=starts, INSTALLS=installs,
-                   LOGS=logs, VERSIONS=versions, FAIL_ON=fail_on, DISPLAY=':0')
+                   LOGS=logs, VERSIONS=versions, FAIL_ON=fail_on, DISPLAY=':0',
+                   INSTALLS_LOCAL=installs_local, REAL_TIMEOUT=shutil.which('timeout'))
         result = subprocess.run(['bash', ROOT / 'scripts/smoke-in-container.sh', VERSION], env=env, text=True,
                                 capture_output=True)
         self.calls = (self.state / 'calls').read_text().splitlines()
@@ -95,6 +100,29 @@ class SmokeInContainerTest(unittest.TestCase):
     def test_wrong_installed_version_fails(self):
         self.assertNotEqual(self.smoke(installs='6.0.1295').returncode, 0)
         self.assertEqual(self.starts(), 0)
+
+    def test_previous_version_must_really_be_installed_before_the_upgrade(self):
+        result = self.smoke(installs_local='6.0.1290')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not install as 6.0.1295', result.stderr)
+
+    def test_every_update_fails_on_any_unreadable_repository(self):
+        self.assertEqual(self.smoke().returncode, 0)
+        updates = [call for call in self.calls if call.startswith('apt-get') and call.endswith(' update')]
+        self.assertEqual(updates, ['apt-get -o APT::Update::Error-Mode=any update'] * 2)
+
+    def test_app_starts_as_an_ordinary_user_with_a_time_limit(self):
+        self.assertEqual(self.smoke().returncode, 0)
+        launcher = self.root / 'opt/andbible/bin/andbible'
+        starts = [call for call in self.calls if call.endswith(str(launcher))]
+        self.assertEqual(len(starts), 2, starts)
+        self.assertRegex(starts[0], r'^timeout --kill-after=5s 120s runuser -u andbible-smoke -- env HOME=')
+        self.assertRegex(starts[1], r'^runuser -u andbible-smoke -- env HOME=')
+        self.assertTrue(any(re.match(r'useradd .* andbible-smoke$', call) for call in self.calls))
+
+    def test_time_limit_kill_is_not_retried(self):
+        self.assertNotEqual(self.smoke(starts='KILL 1').returncode, 0)
+        self.assertEqual(self.starts(), 1)
 
     def test_version_missing_from_the_repository_fails(self):
         self.assertNotEqual(self.smoke(versions='6.0.1295').returncode, 0)

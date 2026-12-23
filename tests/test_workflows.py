@@ -1,3 +1,4 @@
+import fnmatch
 import os
 import re
 import subprocess
@@ -38,6 +39,72 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((self.publish + self.check).count('secrets.APT_GPG_PRIVATE_KEY'), 1)
         self.assertRegex(self.publish, r'- name: Sign and assemble the site\n +env:\n'
                          r' +APT_GPG_PRIVATE_KEY: \$\{\{ secrets\.APT_GPG_PRIVATE_KEY \}\}')
+
+    @staticmethod
+    def step(text, name):
+        return text.split(f'      - name: {name}\n', 1)[1].split('\n      - name:', 1)[0]
+
+    def step_environment(self, text, name):
+        block = re.search(r'(?m)^        env:\n((?:          .*\n)+)', self.step(text, name) + '\n')
+        return dict(line.strip().split(': ', 1) for line in block[1].splitlines())
+
+    def step_script(self, text, name):
+        script = self.step(text, name).split('        run: |\n', 1)[1]
+        return '\n'.join(line[10:] for line in script.splitlines())
+
+    def test_values_reach_the_steps(self):
+        token = '${{ github.token }}'
+        version = {'VERSION': '${{ steps.fetch.outputs.version }}'}
+        for name, expected in (
+                ('Select the release', {'GITHUB_TOKEN': token, 'TAG': '${{ inputs.tag }}',
+                                        'FORCE': '${{ inputs.force }}'}),
+                ('Fetch and verify the packages', {'GH_TOKEN': token,
+                                                   'PACKAGES': '${{ steps.release.outputs.packages }}'}),
+                ('Sign and assemble the site', {'APT_GPG_PRIVATE_KEY': '${{ secrets.APT_GPG_PRIVATE_KEY }}',
+                                                'TAG': '${{ steps.release.outputs.tag }}'}),
+                *((f'Install, upgrade and start on {system}', version)
+                  for system in ('Ubuntu 24.04', 'Ubuntu 26.04', 'Debian 13'))):
+            with self.subTest(step=name):
+                self.assertEqual(self.step_environment(self.publish, name), expected)
+        self.assertEqual(self.step_environment(self.check, 'Dispatch publish'),
+                         {'GH_TOKEN': token, 'TAG': '${{ steps.release.outputs.tag }}'})
+        # The names above are the ones that the steps write.
+        script = (WORKFLOWS.parents[1] / 'scripts/release_info.py').read_text()
+        for output in ('packages', 'tag', 'outdated'):
+            self.assertIn(f"'{output}': ", script)
+        self.assertIn('        id: release\n', self.step(self.publish, 'Select the release'))
+        self.assertIn('        id: release\n', self.step(self.check, 'Compare releases'))
+        self.assertIn('        id: fetch\n', self.step(self.publish, 'Fetch and verify the packages'))
+        self.assertIn("printf 'version=%s\\n'", self.step_script(self.publish, 'Fetch and verify the packages'))
+
+    def test_signing_key_reaches_only_the_import(self):
+        script = self.step_script(self.publish, 'Sign and assemble the site')
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            commands = {'gpg': 'cat > "$RECORD/imported"; env > "$RECORD/gpg.env"', 'gpgconf': 'env > "$RECORD/gpgconf.env"',
+                        'scripts/make-site.sh': 'env > "$RECORD/make-site.env"; printf "%s\\n" "$@" > "$RECORD/arguments"'}
+            (directory / 'scripts').mkdir()
+            for name, body in commands.items():
+                (directory / name).write_text(f'#!/bin/bash\n{body}\n')
+                (directory / name).chmod(0o755)
+            env = dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}', RECORD=str(directory),
+                       RUNNER_TEMP=str(directory), TAG='production-1296', APT_GPG_PRIVATE_KEY='the secret key')
+            subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=directory, env=env, check=True)
+            self.assertEqual((directory / 'imported').read_text(), 'the secret key')
+            self.assertEqual((directory / 'arguments').read_text().split(), ['debs', '_site', 'production-1296'])
+            for name in ('gpg', 'make-site', 'gpgconf'):
+                self.assertNotIn('the secret key', (directory / f'{name}.env').read_text(), name)
+            self.assertEqual(list(directory.glob('apt-gpg.*')), [])
+            env.pop('APT_GPG_PRIVATE_KEY')
+            self.assertNotEqual(subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=directory, env=env,
+                                               capture_output=True).returncode, 0)
+
+    def test_live_index_files_are_kept_before_the_smoke_tests_unless_forced(self):
+        step = self.step(self.publish, 'Keep the live index files for clients with a cached InRelease')
+        self.assertIn('        if: ${{ !inputs.force }}\n', step)
+        self.assertIn('run: scripts/keep-live-index.sh _site https://deb.andbible.org', step)
+        order = [self.publish.index(text) for text in ('scripts/make-site.sh', 'scripts/keep-live-index.sh', 'scripts/smoke-test.sh')]
+        self.assertEqual(order, sorted(order))
 
     def test_no_expression_inside_run_blocks(self):
         for text in (self.publish, self.check):
@@ -93,6 +160,8 @@ class WorkflowTest(unittest.TestCase):
         for pattern in ('**.md', 'LICENSE', 'tests/**', '.github/workflows/check.yml'):
             with self.subTest(pattern=pattern):
                 self.assertIn(pattern, patterns)
+        # A change of the withdrawn list must publish.
+        self.assertEqual([p for p in patterns if fnmatch.fnmatch('withdrawn.txt', p)], [])
 
     def test_run_name_is_the_contract(self):
         self.assertIn("run-name: Publish ${{ inputs.tag || 'latest' }}\n", self.publish)
