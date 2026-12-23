@@ -1,0 +1,219 @@
+import gzip
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+ROOT = Path(__file__).resolve().parents[1]
+TAG = 'production-1296'
+URL = 'https://deb.example.org'
+INDEX = 'main/binary-amd64'
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, text=True, capture_output=True, **kwargs).stdout
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class SiteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.home = cls.root / 'signing'
+        cls.wrong_home = cls.root / 'wrong'
+        cls.empty_home = cls.root / 'empty'
+        cls.public = cls.root / 'public.asc'
+        for home in (cls.home, cls.wrong_home, cls.empty_home):
+            home.mkdir(mode=0o700)
+            cls.addClassCleanup(subprocess.run, ('gpgconf', '--homedir', home, '--kill', 'all'), check=False)
+        for home in (cls.home, cls.wrong_home):
+            run('gpg', '--homedir', home, '--batch', '--passphrase', '', '--quick-generate-key',
+                f'AndBible apt TEST {home.name}', 'rsa4096', 'sign', 'never')
+        run('gpg', '--homedir', cls.home, '--batch', '--armor', '--output', cls.public, '--export')
+        cls.private = cls.root / 'private.asc'
+        run('gpg', '--homedir', cls.home, '--batch', '--armor', '--output', cls.private, '--export-secret-keys')
+        cls.debs = cls.root / 'debs'
+        cls.debs.mkdir()
+        (cls.debs / 'version').write_text('6.0.1296\n')
+        for version in ('6.0.1295', '6.0.1296'):
+            cls.package(version)
+        cls.site = cls.root / 'site'
+        cls.success = cls.make(cls.site)
+
+    @classmethod
+    def package(cls, version):
+        source = cls.root / f'source-{version}'
+        control = source / 'DEBIAN/control'
+        icon = source / 'opt/andbible/lib/andbible.png'
+        for path in (control, icon):
+            path.parent.mkdir(parents=True)
+        control.parent.chmod(0o755)  # dpkg-deb refuses the directory of a stricter umask
+        icon.write_text(f'icon of {version}')
+        control.write_text(f'Package: andbible\nVersion: {version}\nArchitecture: amd64\n'
+                           'Maintainer: Test <test@example.org>\nDescription: test\n')
+        run('dpkg-deb', '--root-owner-group', '--build', source, cls.debs / f'andbible_{version}_amd64.deb')
+
+    @classmethod
+    def make(cls, site, debs=None, tag=TAG, **overrides):
+        env = dict(os.environ, GNUPGHOME=str(cls.home), PUBLIC_KEY_FILE=str(cls.public), APT_REPO_URL=URL,
+                   SITE_MAX_MB='900')
+        env.update(overrides)
+        return subprocess.run(['bash', ROOT / 'scripts/make-site.sh', debs or cls.debs, site, tag],
+                              env=env, text=True, capture_output=True)
+
+    def setUp(self):
+        self.assertEqual(self.success.returncode, 0, self.success.stderr)
+        self.dist = self.site / 'dists/stable'
+
+    def release_fields(self):
+        return dict(re.findall(r'^([A-Za-z-]+): (.*)$', (self.dist / 'Release').read_text(), re.MULTILINE))
+
+    def release_hashes(self):
+        section = (self.dist / 'Release').read_text().split('SHA256:\n', 1)[1]
+        return [line.split() for line in section.splitlines()]
+
+    def assert_refused(self, name, message, **arguments):
+        target = self.root / name
+        result = self.make(target, **arguments)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.root.glob('.apt-site.*')), [])
+
+    def test_layout_has_exactly_the_documented_files(self):
+        by_hash = {f'dists/stable/{INDEX}/by-hash/SHA256/{digest}' for digest, _, _ in self.release_hashes()}
+        self.assertEqual(len(by_hash), 2)
+        self.assertEqual({str(p.relative_to(self.site)) for p in self.site.rglob('*') if not p.is_dir()}, {
+            'dists/stable/InRelease', 'dists/stable/Release', 'dists/stable/Release.gpg',
+            f'dists/stable/{INDEX}/Packages', f'dists/stable/{INDEX}/Packages.gz', *by_hash,
+            'pool/main/a/andbible/andbible_6.0.1295_amd64.deb', 'pool/main/a/andbible/andbible_6.0.1296_amd64.deb',
+            'andbible.asc', 'andbible.sources', 'version.txt', 'icon.png', 'index.html'})
+        self.assertEqual((self.site / 'version.txt').read_text(), TAG + '\n')
+        self.assertEqual((self.site / 'icon.png').read_text(), 'icon of 6.0.1296')
+
+    def test_packages_are_published_unchanged_and_readable(self):
+        for name in ('andbible_6.0.1295_amd64.deb', 'andbible_6.0.1296_amd64.deb'):
+            self.assertEqual((self.site / 'pool/main/a/andbible' / name).read_bytes(), (self.debs / name).read_bytes())
+        for path in (self.site, *self.site.rglob('*')):
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(path.stat().st_mode & 0o444, 0o444, path)
+
+    def test_release_hashes_match_the_files(self):
+        rows = self.release_hashes()
+        self.assertEqual({name for _, _, name in rows}, {f'{INDEX}/Packages', f'{INDEX}/Packages.gz'})
+        for digest, size, name in rows:
+            data = (self.dist / name).read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (int(size), digest))
+            self.assertEqual((self.dist / INDEX / 'by-hash/SHA256' / digest).read_bytes(), data)
+        self.assertEqual(gzip.decompress((self.dist / INDEX / 'Packages.gz').read_bytes()),
+                         (self.dist / INDEX / 'Packages').read_bytes())
+
+    def test_release_fields(self):
+        fields = self.release_fields()
+        for name, value in (('Suite', 'stable'), ('Codename', 'stable'), ('Components', 'main'),
+                            ('Architectures', 'amd64'), ('Acquire-By-Hash', 'yes')):
+            self.assertEqual(fields[name], value)
+        self.assertRegex(fields['Date'], r'^[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d (\+0000|UTC)$')
+        self.assertNotIn('Valid-Until', fields)
+
+    def test_signatures_verify(self):
+        keyring = self.root / 'keyring.gpg'
+        run('gpg', '--homedir', self.empty_home, '--batch', '--yes', '--output', keyring, '--dearmor',
+            self.site / 'andbible.asc')
+        signed = run('gpgv', '--keyring', keyring, '--output', '-', self.dist / 'InRelease')
+        self.assertEqual(signed.strip(), (self.dist / 'Release').read_text().strip())
+        run('gpgv', '--keyring', keyring, self.dist / 'Release.gpg', self.dist / 'Release')
+
+    def test_packages_lists_every_version_with_pool_paths(self):
+        paragraphs = (self.dist / INDEX / 'Packages').read_text().strip().split('\n\n')
+        found = {}
+        for paragraph in paragraphs:
+            fields = dict(re.findall(r'^([A-Za-z0-9-]+): (.*)$', paragraph, re.MULTILINE))
+            self.assertEqual(fields['Package'], 'andbible')
+            data = (self.site / fields['Filename']).read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (int(fields['Size']), fields['SHA256']))
+            found[fields['Version']] = fields['Filename']
+        self.assertEqual(found, {v: f'pool/main/a/andbible/andbible_{v}_amd64.deb' for v in ('6.0.1295', '6.0.1296')})
+
+    def test_source_file_is_the_documented_one(self):
+        expected = ('Types: deb\nURIs: {}\nSuites: stable\nComponents: main\nArchitectures: amd64\n'
+                    'Signed-By: /etc/apt/keyrings/andbible.asc\n')
+        self.assertEqual((self.site / 'andbible.sources').read_text(), expected.format(URL))
+        self.assertIn('${APT_REPO_URL:-https://deb.andbible.org}', (ROOT / 'scripts/make-site.sh').read_text())
+
+    def test_landing_page_is_complete(self):
+        page = (self.site / 'index.html').read_text()
+        self.assertNotRegex(page, r'@[A-Z_]+@')
+        fingerprint = next(line.split(':')[9] for line in run(
+            'gpg', '--homedir', self.empty_home, '--batch', '--with-colons', '--show-keys',
+            self.site / 'andbible.asc').splitlines() if line.startswith('fpr:'))
+        self.assertIn(fingerprint, page.replace(' ', ''))
+        for text in (f'sudo curl -fsSL -o /etc/apt/keyrings/andbible.asc {URL}/andbible.asc',
+                     f'sudo curl -fsSL -o /etc/apt/sources.list.d/andbible.sources {URL}/andbible.sources',
+                     'sudo apt update &amp;&amp; sudo apt install andbible', 'sudo apt remove andbible',
+                     'Ubuntu 24.04', 'Ubuntu 26.04', 'Debian 13', '6.0.1296'):
+            self.assertIn(text, page)
+
+    @unittest.skipUnless(shutil.which('apt-get'), 'apt-get is not installed')
+    def test_apt_reads_the_site(self):
+        apt = self.root / 'apt'
+        for name in ('lists/partial', 'cache/archives/partial', 'etc/sources.list.d'):
+            (apt / name).mkdir(parents=True)
+        (apt / 'status').touch()
+        handler = partial(QuietHandler, directory=str(self.site))
+        with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                source = (self.site / 'andbible.sources').read_text()
+                source = source.replace(URL, f'http://127.0.0.1:{server.server_port}')
+                source = source.replace('/etc/apt/keyrings/andbible.asc', str(self.site / 'andbible.asc'))
+                (apt / 'etc/sources.list.d/andbible.sources').write_text(source)
+                config = apt / 'apt.conf'
+                config.write_text(f'Dir::Etc "{apt}/etc";\nDir::State "{apt}";\nDir::State::lists "{apt}/lists";\n'
+                                  f'Dir::State::status "{apt}/status";\nDir::Cache "{apt}/cache";\n'
+                                  'APT::Architecture "amd64";\nAPT::Architectures { "amd64"; };\n'
+                                  'Acquire::http::Proxy "DIRECT";\nAPT::Update::Error-Mode "any";\n')
+                env = dict(os.environ, APT_CONFIG=str(config), LC_ALL='C')
+                run('apt-get', 'update', env=env)
+                policy = run('apt-cache', 'policy', 'andbible', env=env)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertRegex(policy, r'Candidate: 6\.0\.1296\n')
+        self.assertIn('6.0.1295', policy)
+
+    def test_wrong_key_publishes_nothing(self):
+        self.assert_refused('wrong-site', 'does not match', GNUPGHOME=str(self.wrong_home))
+        self.assert_refused('no-secret-site', 'does not match', GNUPGHOME=str(self.empty_home))
+        self.assert_refused('no-public-site', 'public key', PUBLIC_KEY_FILE=str(self.root / 'missing'))
+
+    def test_secret_material_in_public_key_file_is_refused(self):
+        self.assert_refused('private-export-site', 'public key', PUBLIC_KEY_FILE=str(self.private))
+
+    def test_oversized_site_is_refused(self):
+        self.assert_refused('oversize-site', 'exceeds', SITE_MAX_MB='0')
+
+    def test_existing_destination_is_refused(self):
+        target = self.root / 'existing-site'
+        target.mkdir()
+        (target / 'keep').touch()
+        result = self.make(target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('already exists', result.stderr)
+        self.assertEqual([p.name for p in target.iterdir()], ['keep'])
+
+    def test_tag_must_match_the_fetched_version(self):
+        self.assert_refused('other-tag-site', 'does not match', tag='production-1295')
+        self.assert_refused('beta-tag-site', 'production tag', tag='beta-1296')

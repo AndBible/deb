@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- Modified by the AndBible project (Apache-2.0); credits in https://github.com/AndBible/deb#credits-and-licence -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Install and update AndBible with apt on Ubuntu and Debian.">
+<title>AndBible for Ubuntu and Debian</title>
+<style>
+  :root { color-scheme: light; --paper:#f6f1e7; --card:#fffcf6; --ink:#17342e; --muted:#465c50; --rule:#c9d2bc; --accent:#176044; --button:#fffaf0; --wash:#dce7cf; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --paper:#131d19; --card:#1d2b24; --ink:#f1ead9; --muted:#bdcbbd; --rule:#3b4e43; --accent:#aaddaa; --button:#14281a; --wash:#243c2c; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; color:var(--ink); background:linear-gradient(145deg,var(--wash),transparent 40rem) no-repeat,var(--paper); font:1rem/1.6 sans-serif; }
+  main { max-width:46rem; margin:auto; padding:clamp(2rem,7vw,5rem) 1rem 2rem; }
+  header { border-bottom:1px solid var(--rule); padding-bottom:1.75rem; }
+  img { float:right; width:clamp(3.5rem,12vw,6rem); height:auto; margin-left:1rem; }
+  .label { font-size:.8rem; font-weight:bold; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
+  h1,h2 { font-family:Georgia,serif; font-weight:normal; line-height:1.1; }
+  h1 { font-size:clamp(2.5rem,8vw,4.7rem); margin:.18em 0; }
+  h2 { font-size:1.85rem; margin:1.5em 0 .45em; }
+  p { margin:.65em 0; }
+  a { color:var(--accent); text-underline-offset:.18em; }
+  pre { background:var(--card); padding:.75rem 1rem; border-inline-start:.2rem solid var(--accent); white-space:pre-wrap; overflow-wrap:anywhere; }
+  code { overflow-wrap:anywhere; }
+  footer { margin-top:2.5rem; border-top:1px solid var(--rule); padding-top:1rem; color:var(--muted); }
+</style>
+<main>
+  <header>
+    <img src="icon.png" width="96" height="96" alt="">
+    <div class="label">Official apt repository</div>
+    <h1>AndBible for Ubuntu and Debian</h1>
+    <p>Stable release <strong>@VERSION@</strong></p>
+  </header>
+  <section aria-labelledby="install">
+    <h2 id="install">Install</h2>
+    <p>Run these commands in a terminal. The first two add the repository and its signing key, and are needed only once.</p>
+    <pre><code>sudo curl -fsSL -o /etc/apt/keyrings/andbible.asc @APT_REPO_URL@/andbible.asc
+sudo curl -fsSL -o /etc/apt/sources.list.d/andbible.sources @APT_REPO_URL@/andbible.sources
+sudo apt update &amp;&amp; sudo apt install andbible</code></pre>
+    <p>If <code>curl</code> is missing, install it first with <code>sudo apt install curl</code>. If you already installed the AndBible <code>.deb</code> by hand, the same commands upgrade it and your data stays.</p>
+  </section>
+  <section aria-labelledby="supported">
+    <h2 id="supported">Supported systems</h2>
+    <p>Ubuntu 24.04, Ubuntu 26.04 and Debian 13 on x86-64 computers.</p>
+    <p>The package does not install on older systems such as Ubuntu 22.04, Linux Mint 21 or Debian 12. Use the <a href="https://snapcraft.io/andbible">snap</a>, the <a href="https://flatpak.andbible.org">Flatpak</a> or the <a href="https://github.com/AndBible/and-bible/releases/latest">AppImage</a> there.</p>
+  </section>
+  <section aria-labelledby="manage">
+    <h2 id="manage">Update or remove</h2>
+    <p>AndBible is updated with the rest of your system:</p>
+    <pre><code>sudo apt update &amp;&amp; sudo apt upgrade</code></pre>
+    <p>To remove the app and then the repository:</p>
+    <pre><code>sudo apt remove andbible
+sudo rm /etc/apt/sources.list.d/andbible.sources /etc/apt/keyrings/andbible.asc</code></pre>
+  </section>
+  <section aria-labelledby="signature">
+    <h2 id="signature">Signing key</h2>
+    <p><a href="andbible.asc">Public key</a>. Fingerprint: <code>@FINGERPRINT@</code>.</p>
+  </section>
+  <footer>
+    <p><a href="https://andbible.org">AndBible website</a> &middot; <a href="https://github.com/AndBible/and-bible/issues">Report an issue</a> &middot; <a href="https://github.com/AndBible/deb">Packaging source</a></p>
+  </footer>
+</main>
+</html>
