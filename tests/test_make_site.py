@@ -65,12 +65,12 @@ class SiteTest(unittest.TestCase):
         run('dpkg-deb', '--root-owner-group', '--build', source, cls.debs / f'andbible_{version}_amd64.deb')
 
     @classmethod
-    def make(cls, site, debs=None, tag=TAG, **overrides):
+    def make(cls, site, debs=None, tag=TAG, cwd=None, **overrides):
         env = dict(os.environ, GNUPGHOME=str(cls.home), PUBLIC_KEY_FILE=str(cls.public), APT_REPO_URL=URL,
                    SITE_MAX_MB='900')
         env.update(overrides)
         return subprocess.run(['bash', ROOT / 'scripts/make-site.sh', debs or cls.debs, site, tag],
-                              env=env, text=True, capture_output=True)
+                              env=env, cwd=cwd, text=True, capture_output=True)
 
     def setUp(self):
         self.assertEqual(self.success.returncode, 0, self.success.stderr)
@@ -101,6 +101,15 @@ class SiteTest(unittest.TestCase):
             'andbible.asc', 'andbible.sources', 'version.txt', 'icon.png', 'index.html'})
         self.assertEqual((self.site / 'version.txt').read_text(), TAG + '\n')
         self.assertEqual((self.site / 'icon.png').read_text(), 'icon of 6.0.1296')
+
+    def test_relative_paths_work_as_the_workflow_passes_them(self):
+        work = self.root / 'relative'
+        work.mkdir()
+        shutil.copytree(self.debs, work / 'debs')
+        result = self.make('_site', debs='debs', cwd=work)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.tree(work / '_site').keys(), self.tree(self.site).keys())
+        self.assertEqual([path.name for path in work.iterdir() if path.name.startswith('.')], [])
 
     def test_packages_are_published_unchanged_and_readable(self):
         for name in ('andbible_6.0.1295_amd64.deb', 'andbible_6.0.1296_amd64.deb'):

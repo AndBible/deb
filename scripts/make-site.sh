@@ -50,7 +50,7 @@ mkdir -p -- "$staging/$pool" "$dist/$index/by-hash/SHA256"
 cp -- "$debs"/andbible_*_amd64.deb "$staging/$pool/"
 
 # -m lists every version, not only the newest one.
-(cd -- "$staging" && dpkg-scanpackages --multiversion pool > "$dist/$index/Packages")
+(cd -- "$staging" && dpkg-scanpackages --multiversion pool) > "$dist/$index/Packages"
 gzip -9 --no-name --keep "$dist/$index/Packages"
 # There is deliberately no Valid-Until: releases are irregular, and an expired date breaks `apt update` for every user.
 {
