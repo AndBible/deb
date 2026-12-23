@@ -58,6 +58,7 @@ jobs:
       - name: Fetch and verify the packages
         id: fetch
         env:
+          GH_TOKEN: ${{ github.token }}
           PACKAGES: ${{ steps.release.outputs.packages }}
         run: |
           scripts/fetch-debs.sh "$PACKAGES" debs

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Download the selected release packages and verify each one against the release and its own control data.
+# Download the selected release packages and verify each one against the release, its build attestation and its own
+# control data. gh needs a token, but no permission: the attestations are public.
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -37,6 +38,10 @@ while read -r tag build url sha256; do
     curl --fail --location --proto =https --retry 3 --silent --show-error --output "$deb" "$url" \
         || fail "$tag: the download failed"
     printf '%s  %s\n' "$sha256" "$deb" | sha256sum --check --status || fail "$tag: SHA-256 mismatch"
+    # The digest comes from the same release as the file. Only the attestation proves that our workflow built it.
+    gh attestation verify "$deb" --repo AndBible/and-bible \
+        --signer-workflow AndBible/and-bible/.github/workflows/desktop.yml --source-ref "refs/tags/$tag" \
+        || fail "$tag: no valid build attestation"
     [[ $(dpkg-deb --field "$deb" Package) == andbible ]] || fail "$tag: unexpected package name"
     [[ $(dpkg-deb --field "$deb" Architecture) == amd64 ]] || fail "$tag: unexpected architecture"
     version=$(dpkg-deb --field "$deb" Version)

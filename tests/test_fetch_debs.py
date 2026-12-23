@@ -18,6 +18,15 @@ cp "$SERVED/${url##*/}" "$2"
 '''
 
 
+# Records its arguments; refuses the attestation of $UNATTESTED like gh does, with an error and status 1.
+FAKE_GH = '''#!/usr/bin/env bash
+set -eu
+printf '%s\\n' "$*" >> "$SERVED/gh-calls"
+[[ $1 == attestation && $2 == verify && -s $3 ]] || exit 2
+[[ " $* " != *" refs/tags/${UNATTESTED:-none} "* ]] || { echo 'Error: no attestations found' >&2; exit 1; }
+'''
+
+
 class FetchTest(unittest.TestCase):
     def setUp(self):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -26,6 +35,9 @@ class FetchTest(unittest.TestCase):
         fake = self.temp / 'bin/curl'
         fake.parent.mkdir()
         fake.write_text(FAKE_CURL)
+        fake.chmod(0o755)
+        fake = self.temp / 'bin/gh'
+        fake.write_text(FAKE_GH)
         fake.chmod(0o755)
 
     def package(self, build, package='andbible', architecture='amd64', version=None, sha256=None):
@@ -43,13 +55,14 @@ class FetchTest(unittest.TestCase):
         return dict(tag=tag, build=build, url=f'https://github.com/AndBible/and-bible/releases/download/{tag}/{name}',
                     sha256=sha256 or hashlib.sha256((self.served / name).read_bytes()).hexdigest())
 
-    def fetch(self, packages):
-        env = dict(os.environ, PATH=f'{self.temp}/bin:{os.environ["PATH"]}', SERVED=str(self.served))
+    def fetch(self, packages, unattested='none'):
+        env = dict(os.environ, PATH=f'{self.temp}/bin:{os.environ["PATH"]}', SERVED=str(self.served),
+                   UNATTESTED=unattested)
         return subprocess.run(['bash', ROOT / 'scripts/fetch-debs.sh', json.dumps(packages), self.temp / 'debs'],
                               env=env, text=True, capture_output=True)
 
-    def assert_refused(self, packages, message):
-        result = self.fetch(packages)
+    def assert_refused(self, packages, message, **arguments):
+        result = self.fetch(packages, **arguments)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
         self.assertEqual([p for p in self.temp.rglob('*.deb') if self.served not in p.parents], [])
@@ -67,6 +80,21 @@ class FetchTest(unittest.TestCase):
         for call in (self.served / 'calls').read_text().splitlines():
             for option in ('--fail', '--location', '--proto =https', '--retry 3'):
                 self.assertIn(option, call)
+
+    def test_every_package_needs_the_attestation_of_the_release_workflow_at_its_tag(self):
+        packages = [self.package(1296), self.package(1295)]
+        self.assertEqual(self.fetch(packages).returncode, 0)
+        calls = [call.split() for call in (self.served / 'gh-calls').read_text().splitlines()]
+        self.assertEqual([call[:2] + call[3:] for call in calls], [
+            ['attestation', 'verify', '--repo', 'AndBible/and-bible',
+             '--signer-workflow', 'AndBible/and-bible/.github/workflows/desktop.yml',
+             '--source-ref', f'refs/tags/production-{build}'] for build in (1296, 1295)])
+
+    def test_package_without_the_attestation_is_refused(self):
+        packages = [self.package(1296), self.package(1295)]
+        for tag in ('production-1296', 'production-1295'):
+            with self.subTest(tag=tag):
+                self.assert_refused(packages, f'{tag}: no valid build attestation', unattested=tag)
 
     def test_wrong_digest_is_refused(self):
         good = self.package(1296)
