@@ -135,6 +135,101 @@ class SiteTest(unittest.TestCase):
         self.assertEqual(signed.strip(), (self.dist / 'Release').read_text().strip())
         run('gpgv', '--keyring', keyring, self.dist / 'Release.gpg', self.dist / 'Release')
 
+    def test_signatures_are_verified_before_the_site_appears(self):
+        for file, message in (('InRelease', 'InRelease does not verify'), ('Release.gpg', 'Release.gpg does not verify')):
+            with self.subTest(file=file):
+                commands = self.root / f'fake-{file}'
+                commands.mkdir()
+                fake = commands / 'gpgv'
+                fake.write_text(f'#!/bin/sh\ncase " $* " in *"/{file} "*) exit 1 ;; esac\n')
+                fake.chmod(0o755)
+                self.assert_refused(f'unverified-{file}', message, PATH=f'{commands}:{os.environ["PATH"]}')
+
+    def keep(self, live, name, serve=True):
+        """Publish a new site after the live one, which had other packages; return it and the script's result."""
+        debs = self.root / f'debs-{name}'
+        debs.mkdir()
+        for file in ('version', 'andbible_6.0.1296_amd64.deb'):
+            shutil.copy(self.debs / file, debs)
+        site = self.root / f'new-{name}'
+        self.assertEqual(self.make(site, debs=debs).returncode, 0)
+        before = self.tree(site)
+        with ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=str(live))) as server:
+            url = f'http://127.0.0.1:{server.server_port}'
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            if not serve:
+                server.shutdown()
+                server.socket.close()
+            try:
+                result = subprocess.run(['bash', ROOT / 'scripts/keep-live-index.sh', site, url], text=True,
+                                        capture_output=True, env=dict(os.environ, no_proxy='127.0.0.1'))
+            finally:
+                server.shutdown() if serve else None
+                thread.join()
+        return site, before, result
+
+    @staticmethod
+    def tree(site):
+        return {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
+
+    def live_copy(self, name):
+        live = self.root / f'live-{name}'
+        shutil.copytree(self.site, live)
+        return live
+
+    def test_live_index_files_stay_available_by_hash(self):
+        site, before, result = self.keep(self.site, 'kept')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        added = {k: v for k, v in self.tree(site).items() if k not in before}
+        self.assertEqual(set(added), {f'dists/stable/{INDEX}/by-hash/SHA256/{d}' for d, _, _ in self.release_hashes()})
+        self.assertEqual({k: self.tree(site)[k] for k in before}, before)
+        for path, data in added.items():
+            self.assertEqual(hashlib.sha256(data).hexdigest(), Path(path).name)
+            self.assertEqual((site / path).stat().st_mode & 0o444, 0o444)
+
+    def test_unverified_live_index_is_never_kept(self):
+        def edit(path, old, new):
+            data = path.read_bytes()
+            self.assertIn(old, data)
+            path.write_bytes(data.replace(old, new))
+        digest = self.release_hashes()[0][0]
+        by_hash = f'dists/stable/{INDEX}/by-hash/SHA256/{digest}'
+        tampered = self.live_copy('tampered')
+        evil = b'Package: evil\n'
+        edit(tampered / 'dists/stable/InRelease', digest.encode(), hashlib.sha256(evil).hexdigest().encode())
+        (tampered / Path(by_hash).parent / hashlib.sha256(evil).hexdigest()).write_bytes(evil)
+        foreign = self.live_copy('foreign')
+        (foreign / 'dists/stable/InRelease').unlink()
+        run('gpg', '--homedir', self.wrong_home, '--batch', '--output', foreign / 'dists/stable/InRelease',
+            '--clearsign', foreign / 'dists/stable/Release')
+        for name, live in (('tampered', tampered), ('foreign', foreign)):
+            with self.subTest(name=name):
+                site, before, result = self.keep(live, name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('::warning::', result.stdout)
+                self.assertEqual(self.tree(site), before)
+
+    def test_live_index_file_with_other_content_is_not_kept(self):
+        digests = [digest for digest, _, _ in self.release_hashes()]
+        live = self.live_copy('other-content')
+        path = live / f'dists/stable/{INDEX}/by-hash/SHA256' / digests[0]
+        path.write_bytes(path.read_bytes()[:-1] + b'x')
+        site, before, result = self.keep(live, 'other-content')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('::warning::', result.stdout)
+        self.assertEqual({Path(k).name for k in self.tree(site).keys() - before.keys()}, {digests[1]})
+
+    def test_missing_or_unreachable_live_site_keeps_nothing(self):
+        empty = self.root / 'live-empty'
+        empty.mkdir()
+        for name, serve, warning in (('not-found', True, False), ('unreachable', False, True)):
+            with self.subTest(name=name):
+                site, before, result = self.keep(empty, name, serve)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual('::warning::' in result.stdout, warning, result.stdout)
+                self.assertEqual(self.tree(site), before)
+
     def test_packages_lists_every_version_with_pool_paths(self):
         paragraphs = (self.dist / INDEX / 'Packages').read_text().strip().split('\n\n')
         found = {}
@@ -165,20 +260,20 @@ class SiteTest(unittest.TestCase):
                      'Ubuntu 24.04', 'Ubuntu 26.04', 'Debian 13', '6.0.1296'):
             self.assertIn(text, page)
 
-    @unittest.skipUnless(shutil.which('apt-get'), 'apt-get is not installed')
-    def test_apt_reads_the_site(self):
-        apt = self.root / 'apt'
-        for name in ('lists/partial', 'cache/archives/partial', 'etc/sources.list.d'):
-            (apt / name).mkdir(parents=True)
+    def apt(self, site, name):
+        """Run apt-get update and apt-cache policy against [site]; return the update's result and the policy."""
+        apt = self.root / f'apt-{name}'
+        for directory in ('lists/partial', 'cache/archives/partial', 'etc/sources.list.d'):
+            (apt / directory).mkdir(parents=True)
         (apt / 'status').touch()
-        handler = partial(QuietHandler, directory=str(self.site))
+        handler = partial(QuietHandler, directory=str(site))
         with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
-                source = (self.site / 'andbible.sources').read_text()
+                source = (site / 'andbible.sources').read_text()
                 source = source.replace(URL, f'http://127.0.0.1:{server.server_port}')
-                source = source.replace('/etc/apt/keyrings/andbible.asc', str(self.site / 'andbible.asc'))
+                source = source.replace('/etc/apt/keyrings/andbible.asc', str(site / 'andbible.asc'))
                 (apt / 'etc/sources.list.d/andbible.sources').write_text(source)
                 config = apt / 'apt.conf'
                 config.write_text(f'Dir::Etc "{apt}/etc";\nDir::State "{apt}";\nDir::State::lists "{apt}/lists";\n'
@@ -186,13 +281,31 @@ class SiteTest(unittest.TestCase):
                                   'APT::Architecture "amd64";\nAPT::Architectures { "amd64"; };\n'
                                   'Acquire::http::Proxy "DIRECT";\nAPT::Update::Error-Mode "any";\n')
                 env = dict(os.environ, APT_CONFIG=str(config), LC_ALL='C')
-                run('apt-get', 'update', env=env)
-                policy = run('apt-cache', 'policy', 'andbible', env=env)
+                update = subprocess.run(['apt-get', 'update'], env=env, text=True, capture_output=True)
+                return update, run('apt-cache', 'policy', 'andbible', env=env)
             finally:
                 server.shutdown()
                 thread.join()
+
+    @unittest.skipUnless(shutil.which('apt-get'), 'apt-get is not installed')
+    def test_apt_reads_the_site(self):
+        update, policy = self.apt(self.site, 'current')
+        self.assertEqual(update.returncode, 0, update.stderr)
         self.assertRegex(policy, r'Candidate: 6\.0\.1296\n')
         self.assertIn('6.0.1295', policy)
+
+    @unittest.skipUnless(shutil.which('apt-get'), 'apt-get is not installed')
+    def test_apt_update_works_with_a_cached_inrelease_after_a_publish(self):
+        # GitHub Pages serves the InRelease of the last publish from its cache for some minutes.
+        site, before, result = self.keep(self.site, 'cached')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shutil.copy(self.dist / 'InRelease', site / 'dists/stable/InRelease')
+        update, _ = self.apt(site, 'cached')
+        self.assertEqual(update.returncode, 0, update.stderr)
+        for path in self.tree(site).keys() - before.keys():
+            (site / path).unlink()
+        update, _ = self.apt(site, 'cached-without-kept-files')
+        self.assertEqual(update.returncode, 100, 'the kept files are not what makes this work')
 
     def test_wrong_key_publishes_nothing(self):
         self.assert_refused('wrong-site', 'does not match', GNUPGHOME=str(self.wrong_home))

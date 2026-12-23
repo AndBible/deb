@@ -17,7 +17,7 @@ on:
         type: string
         required: false
       force:
-        description: Skip the live version check (first publish or rollback)
+        description: Skip the live version check and publish only the selected release (first publish)
         type: boolean
         default: false
 
@@ -77,6 +77,9 @@ jobs:
           printf '%s' "$secret" | gpg --batch --quiet --import
           unset secret
           scripts/make-site.sh debs _site "$TAG"
+      - name: Keep the live index files for clients with a cached InRelease
+        if: ${{ !inputs.force }}
+        run: scripts/keep-live-index.sh _site https://deb.andbible.org
       - name: Install, upgrade and start on Ubuntu 24.04
         env:
           VERSION: ${{ steps.fetch.outputs.version }}
