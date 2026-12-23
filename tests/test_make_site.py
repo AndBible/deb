@@ -326,8 +326,11 @@ class SiteTest(unittest.TestCase):
         self.assertEqual([attrs for tag, attrs in page.tags if tag == 'script'], [{}])
         for text in ('if (!navigator.clipboard', "createElement('button')", "button.type = 'button'",
                      "'aria-label'", "'aria-live', 'polite'", 'writeText(code.textContent.trim())',
-                     'selectNodeContents(code)', 'addRange(range)', 'pre.after(button)', "'Copied'", 'setTimeout('):
+                     'selectNodeContents(code)', 'addRange(range)', 'pre.append(button)', "'Copied'", 'setTimeout(',
+                     "button.title = 'Copy'", 'stroke="currentColor"', 'aria-hidden="true"'):
             self.assertIn(text, page.script)
+        # The button shows an icon only: a text label would end up in the box beside the commands.
+        self.assertNotIn('button.textContent', page.script)
 
     def apt(self, site, name):
         """Run apt-get update and apt-cache policy against [site]; return the update's result and the policy."""
