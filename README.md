@@ -19,13 +19,13 @@ sudo rm /etc/apt/sources.list.d/andbible.sources /etc/apt/keyrings/andbible.asc
 
 The package needs library names that Ubuntu 22.04, Linux Mint 21 and Debian 12 do not have. Use the [snap](https://snapcraft.io/andbible), the [Flatpak](https://flatpak.andbible.org) or the [AppImage](https://github.com/AndBible/and-bible/releases/latest) there.
 
-For a few minutes after a publish, GitHub Pages caching may cause `apt update` to fail; wait a few minutes and retry.
-
 ## Publishing
 
 The release script in [AndBible/and-bible](https://github.com/AndBible/and-bible) dispatches `publish.yml` after the production `.deb` is published, when `APT_REPO_ENABLED` is `true`. A push to `main` can also republish; omit `tag` to select the highest production build number with an `amd64.deb` package.
 
-The job checks each package against the GitHub asset digest and against its own name, architecture and version. It writes and signs the apt metadata, then installs, upgrades, starts and removes AndBible in clean Ubuntu 24.04, Ubuntu 26.04 and Debian 13 containers before deploying to Pages. The packages themselves are the release assets, unchanged.
+The job checks each package against the GitHub asset digest and against its own name, architecture and version. It also requires the package's [build attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations): the `desktop.yml` workflow of AndBible/and-bible must have built it from the release tag. A `.deb` added to a release in any other way is not published. The job then writes and signs the apt metadata, then installs, upgrades, starts and removes AndBible in clean Ubuntu 24.04, Ubuntu 26.04 and Debian 13 containers before deploying to Pages. The packages themselves are the release assets, unchanged.
+
+GitHub Pages serves the previous `InRelease` from its cache for some minutes after a publish. The job therefore also keeps the live site's index files under `by-hash`, after checking them against the live `InRelease` and its signature, so that `apt update` works meanwhile. A publish with `force=true` skips this, so `apt update` may fail for a few minutes after it.
 
 The site holds the selected release and the one before it, so that a computer with an old package list can still download. An older release without a package or a digest on GitHub is skipped; an older package that fails the checks above stops the job, and `force=true` publishes without it. The site must fit under 900 MB. `Release` has no `Valid-Until`, because releases are irregular and an expired date would break `apt update` for every user.
 
@@ -41,41 +41,22 @@ gh workflow enable check.yml -R AndBible/deb
 
 apt does not downgrade by itself. After a rollback, new users get the older version, but a user who already has the bad one keeps it until they run `sudo apt install andbible=<version>`. A fixed release with a higher number is therefore the normal answer; roll back only to stop more users from getting a bad release meanwhile.
 
-Before rolling back, pause pushes to `main` in this repository and turn off both automatic dispatches:
+The releases of AndBible/and-bible are immutable, so a bad package cannot be deleted from its release. Withdraw it here instead: add its number (the `1296` of `production-1296`) to [`withdrawn.txt`](withdrawn.txt) and push to `main`.
 
 ```sh
-gh workflow disable check.yml -R AndBible/deb
-gh variable set APT_REPO_ENABLED -R AndBible/and-bible --body false
+echo '1296  # crashes at start' >> withdrawn.txt
+git commit -m 'Withdraw production-1296' withdrawn.txt
+git push
+gh run list -R AndBible/deb --workflow publish.yml
 ```
 
-Cancel any queued or running publishes so they do not republish the release being rolled back. Then dispatch the older tag with `force=true`, using the actual rollback tag in place of `production-1295`:
+The push publishes the highest build that is left and the one before it. No `force` is needed, because leaving a withdrawn build is allowed. Check that this run succeeds: GitHub cancels a waiting run when another publish is queued after it. If that happens, start it again with `gh workflow run publish.yml -R AndBible/deb`.
 
-```sh
-gh workflow run publish.yml -R AndBible/deb -f tag=production-1295 -f force=true
-```
-
-With `force` the site holds only the chosen release, so the bad one is no longer offered. Dispatch the fixed production tag by hand, also with `force=true`: otherwise the bad release would be published next to it as the previous version, and the upgrade test would start from it.
-
-```sh
-gh workflow run publish.yml -R AndBible/deb -f tag=production-1297 -f force=true
-```
-
-A later run without `force` would still pick the bad release as the previous version until another release is out. To prevent that, delete its package from the GitHub release; a release without a package is skipped:
-
-```sh
-gh release delete-asset production-1296 andbible-desktop-production-1296-amd64.deb -R AndBible/and-bible
-```
-
-Once the fixed release is live on Pages, resume normal pushes to `main` and turn both automatic dispatches back on:
-
-```sh
-gh workflow enable check.yml -R AndBible/deb
-gh variable set APT_REPO_ENABLED -R AndBible/and-bible --body true
-```
+A withdrawn build is never published again, neither as the latest nor as the previous version, and dispatching its tag fails. The daily check and the release script can stay on, and the fixed release is published in the normal way. Keep the number in the list. Do not re-run a publish that started before the change: it would use the old list.
 
 ## Local build
 
-Install `dpkg-dev`, GnuPG, Python 3 and curl. Use a throwaway key; the private key never goes into the checkout. The `EXIT` trap below assumes a disposable shell and removes the keyring and the build outputs when that shell exits.
+Install `dpkg-dev`, GnuPG, Python 3, curl and the [GitHub CLI](https://cli.github.com), and log in with `gh auth login`. Use a throwaway key; the private key never goes into the checkout. The `EXIT` trap below assumes a disposable shell and removes the keyring and the build outputs when that shell exits.
 
 ```sh
 umask 022
