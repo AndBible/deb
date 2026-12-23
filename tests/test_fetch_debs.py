@@ -33,6 +33,7 @@ class FetchTest(unittest.TestCase):
         tag = f'production-{build}'
         source = self.temp / f'source-{build}'
         (source / 'DEBIAN').mkdir(parents=True)
+        (source / 'DEBIAN').chmod(0o755)  # dpkg-deb refuses the directory of a stricter umask
         (source / 'DEBIAN/control').write_text(
             f'Package: {package}\nVersion: {version or f"6.0.{build}"}\nArchitecture: {architecture}\n'
             'Maintainer: Test <test@example.org>\nDescription: test\n')
