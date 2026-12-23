@@ -52,7 +52,7 @@ gh run list -R AndBible/deb --workflow publish.yml
 
 The push publishes the highest build that is left and the one before it. No `force` is needed, because leaving a withdrawn build is allowed. Check that this run succeeds: GitHub cancels a waiting run when another publish is queued after it. If that happens, start it again with `gh workflow run publish.yml -R AndBible/deb`.
 
-A withdrawn build is never published again, neither as the latest nor as the previous version, and dispatching its tag fails. The daily check and the release script can stay on, and the fixed release is published in the normal way. Keep the number in the list. Do not re-run a publish that started before the change: it would use the old list.
+A withdrawn build is never published again, neither as the latest nor as the previous version, and dispatching its tag fails. The daily check and the release script can stay on, and the fixed release is published in the normal way. Keep the number in the list. Do not re-run a publish that started before the change, or any old or failed run once a newer release may be live; start a new run instead. A re-run uses the old workflow file and the old list, and re-running only the deploy job puts its old site back.
 
 ## Local build
 
